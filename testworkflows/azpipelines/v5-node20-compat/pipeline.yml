@@ -1,0 +1,4 @@
+steps:
+- checkout: none
+- task: Node20CompatTest@1
+  displayName: Run Node 20 custom task

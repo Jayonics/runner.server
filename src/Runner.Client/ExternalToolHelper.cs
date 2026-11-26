@@ -12,6 +12,7 @@ using System.Net.Mime;
 using System.Linq;
 using GitHub.DistributedTask.ObjectTemplating;
 using GitHub.Runner.Worker;
+using Newtonsoft.Json.Linq;
 
 namespace Runner.Client
 {
@@ -164,9 +165,190 @@ namespace Runner.Client
                 IOUtil.DeleteDirectory(tempDirectory, CancellationToken.None);
             }
         }
+        internal const string DefaultAzpAgentPackage = "vsts-agent";
+        internal const string PipelinesAzpAgentPackage = "pipelines-agent";
+        internal const int DefaultAzpAgentMajorVersion = 5;
+        internal const string DefaultAzpAgentFallbackVersion = "5.283.0";
+        private static readonly TimeSpan DefaultVersionCacheTtl = TimeSpan.FromHours(24);
+        private static readonly HashSet<string> PipelinesAgentSupportedPlatforms = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "windows/amd64",
+            "windows/arm64",
+            "linux/amd64",
+            "linux/arm64",
+            "osx/amd64",
+            "osx/arm64"
+        };
+
+        internal static string NormalizeAzpAgentPackage(string package) {
+            if(string.IsNullOrWhiteSpace(package) || string.Equals(package, DefaultAzpAgentPackage, StringComparison.OrdinalIgnoreCase)) {
+                return DefaultAzpAgentPackage;
+            }
+            if(string.Equals(package, PipelinesAzpAgentPackage, StringComparison.OrdinalIgnoreCase)) {
+                return PipelinesAzpAgentPackage;
+            }
+            throw new ArgumentException($"Invalid Azure Pipelines agent package '{package}'. Expected '{DefaultAzpAgentPackage}' or '{PipelinesAzpAgentPackage}'.", nameof(package));
+        }
+
+        internal static void ValidateAzpPackagePlatform(string package, string platform) {
+            if(string.Equals(package, PipelinesAzpAgentPackage, StringComparison.OrdinalIgnoreCase) && !PipelinesAgentSupportedPlatforms.Contains(platform)) {
+                throw new NotSupportedException($"Azure Pipelines agent package '{PipelinesAzpAgentPackage}' is not published for platform '{platform}' (Node 24 is unavailable on win-x86, linux-arm, and linux-musl). Use '--azp-agent-package {DefaultAzpAgentPackage}' (or omit the option) instead.");
+            }
+        }
+
+        internal static bool TryParseStableAgentVersion(string rawTag, out Version version) {
+            version = null;
+            if(string.IsNullOrWhiteSpace(rawTag)) {
+                return false;
+            }
+            var trimmed = rawTag.Trim().TrimStart('v', 'V');
+            if(trimmed.Contains('-') || trimmed.Contains('+')) {
+                return false;
+            }
+            if(Version.TryParse(trimmed, out var parsed) && parsed.Major >= 0 && parsed.Minor >= 0 && parsed.Build >= 0 && parsed.Revision == -1) {
+                version = parsed;
+                return true;
+            }
+            return false;
+        }
+
+        internal static async Task<string> ResolveLatestAzureAgentVersionAsync(Program.Parameters parameters, bool forceRefresh, CancellationToken token) {
+            TryParseStableAgentVersion(DefaultAzpAgentFallbackVersion, out var fallbackVersion);
+            var ttl = DefaultVersionCacheTtl;
+            if(double.TryParse(Environment.GetEnvironmentVariable("RUNNER_CLIENT_AZP_VERSION_CACHE_HOURS"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var cacheHours) && cacheHours >= 0) {
+                ttl = TimeSpan.FromHours(cacheHours);
+            }
+            var azagentDir = Path.Combine(GharunUtil.GetLocalStorage(), "azagent");
+            var cacheFile = Path.Combine(azagentDir, $"latest-v{DefaultAzpAgentMajorVersion}.json");
+            Version cachedVersion = null;
+            DateTime checkedAtUtc = DateTime.MinValue;
+            try {
+                if(File.Exists(cacheFile)) {
+                    var cachedObj = JObject.Parse(File.ReadAllText(cacheFile));
+                    if(TryParseStableAgentVersion(cachedObj["version"]?.Value<string>(), out var parsedCached) && parsedCached.Major == DefaultAzpAgentMajorVersion && (fallbackVersion == null || parsedCached >= fallbackVersion)) {
+                        cachedVersion = parsedCached;
+                        if(DateTime.TryParse(cachedObj["checkedAtUtc"]?.Value<string>(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var parsedDate)) {
+                            checkedAtUtc = parsedDate;
+                        }
+                    }
+                }
+            } catch {
+            }
+
+            if(!forceRefresh && cachedVersion != null && checkedAtUtc != DateTime.MinValue && (DateTime.UtcNow - checkedAtUtc) < ttl) {
+                return cachedVersion.ToString(3);
+            }
+
+            void WriteCache(string resolvedVersion) {
+                try {
+                    Directory.CreateDirectory(azagentDir);
+                    var payload = new JObject {
+                        ["version"] = resolvedVersion,
+                        ["checkedAtUtc"] = DateTime.UtcNow.ToString("O")
+                    };
+                    File.WriteAllText(cacheFile, payload.ToString());
+                } catch {
+                }
+            }
+
+            try {
+                using(var apiClient = new HttpClient { Timeout = TimeSpan.FromSeconds(15) }) {
+                    apiClient.DefaultRequestHeaders.UserAgent.ParseAdd("Runner.Client");
+                    apiClient.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+                    var ghToken = Environment.GetEnvironmentVariable("GITHUB_TOKEN") ?? Environment.GetEnvironmentVariable("GH_TOKEN");
+                    if(!string.IsNullOrWhiteSpace(ghToken)) {
+                        apiClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", ghToken.Trim());
+                    }
+                    using(var apiResp = await apiClient.GetAsync("https://api.github.com/repos/microsoft/azure-pipelines-agent/releases?per_page=30", token)) {
+                        if(apiResp.IsSuccessStatusCode) {
+                            var releases = JArray.Parse(await apiResp.Content.ReadAsStringAsync(token));
+                            Version best = null;
+                            foreach(var release in releases) {
+                                if(release["draft"]?.Value<bool>() == true || release["prerelease"]?.Value<bool>() == true) {
+                                    continue;
+                                }
+                                var tagName = release["tag_name"]?.Value<string>();
+                                if(TryParseStableAgentVersion(tagName, out var ver) && ver.Major == DefaultAzpAgentMajorVersion && (best == null || ver > best)) {
+                                    best = ver;
+                                }
+                            }
+                            if(best != null && (fallbackVersion == null || best >= fallbackVersion)) {
+                                var resolved = best.ToString(3);
+                                WriteCache(resolved);
+                                return resolved;
+                            }
+                        }
+                    }
+                }
+            } catch(OperationCanceledException) when (token.IsCancellationRequested) {
+                throw;
+            } catch {
+            }
+
+            try {
+                using(var redirectHandler = new HttpClientHandler { AllowAutoRedirect = false })
+                using(var redirectClient = new HttpClient(redirectHandler) { Timeout = TimeSpan.FromSeconds(10) }) {
+                    redirectClient.DefaultRequestHeaders.UserAgent.ParseAdd("Runner.Client");
+                    using(var resp = await redirectClient.GetAsync("https://github.com/microsoft/azure-pipelines-agent/releases/latest", HttpCompletionOption.ResponseHeadersRead, token)) {
+                        if((int)resp.StatusCode >= 300 && (int)resp.StatusCode < 400 && resp.Headers.Location != null) {
+                            var location = resp.Headers.Location.ToString().TrimEnd('/');
+                            var tag = location.Substring(location.LastIndexOf('/') + 1);
+                            if(TryParseStableAgentVersion(tag, out var latestVer) && latestVer.Major == DefaultAzpAgentMajorVersion && (fallbackVersion == null || latestVer >= fallbackVersion)) {
+                                var resolved = latestVer.ToString(3);
+                                WriteCache(resolved);
+                                return resolved;
+                            }
+                        }
+                    }
+                }
+            } catch(OperationCanceledException) when (token.IsCancellationRequested) {
+                throw;
+            } catch {
+            }
+
+            if(cachedVersion != null) {
+                var staleVersion = cachedVersion.ToString(3);
+                Console.Error.WriteLine($"Warning: Failed to query latest Azure Pipelines v{DefaultAzpAgentMajorVersion} agent release; using cached version {staleVersion}");
+                return staleVersion;
+            }
+
+            try {
+                if(Directory.Exists(azagentDir)) {
+                    var pkg = NormalizeAzpAgentPackage(parameters?.AzpAgentPackage);
+                    var pkgPrefix = pkg == DefaultAzpAgentPackage ? "" : $"{pkg}-";
+                    var exeExt = GetHostOS() == "windows" ? ".exe" : "";
+                    Version localBest = null;
+                    foreach(var dir in Directory.EnumerateDirectories(azagentDir)) {
+                        var dirName = Path.GetFileName(dir);
+                        if(pkg == DefaultAzpAgentPackage) {
+                            if(dirName.StartsWith($"{PipelinesAzpAgentPackage}-", StringComparison.OrdinalIgnoreCase)) {
+                                continue;
+                            }
+                        } else {
+                            if(!dirName.StartsWith(pkgPrefix, StringComparison.OrdinalIgnoreCase)) {
+                                continue;
+                            }
+                            dirName = dirName.Substring(pkgPrefix.Length);
+                        }
+                        if(TryParseStableAgentVersion(dirName, out var localVer) && localVer.Major == DefaultAzpAgentMajorVersion && (fallbackVersion == null || localVer >= fallbackVersion) && File.Exists(Path.Combine(dir, "bin", $"Agent.Listener{exeExt}")) && (localBest == null || localVer > localBest)) {
+                            localBest = localVer;
+                        }
+                    }
+                    if(localBest != null) {
+                        var localResolved = localBest.ToString(3);
+                        Console.Error.WriteLine($"Warning: Failed to query latest Azure Pipelines v{DefaultAzpAgentMajorVersion} agent release; using local cached version {localResolved}");
+                        return localResolved;
+                    }
+                }
+            } catch {
+            }
+
+            Console.Error.WriteLine($"Warning: Failed to query latest Azure Pipelines v{DefaultAzpAgentMajorVersion} agent release; falling back to {DefaultAzpAgentFallbackVersion}");
+            return DefaultAzpAgentFallbackVersion;
+        }
+
         internal static async Task<string> GetAgent(Program.Parameters parameters, string name, string version, CancellationToken token) {
             // Allow versions like v3.0.0 and not only 3.0.0
-            version = version.Substring(version.IndexOf("v") + 1);
+            version = version.TrimStart('v', 'V');
             var azagent = name == "azagent";
             var externalsPath = Path.Join(GharunUtil.GetLocalStorage());
             var os = GetHostOS();
@@ -177,11 +359,17 @@ namespace Runner.Client
             string platform = os + "/" + arch;
             var exeExtension = os == "windows" ? ".exe" : "";
             var prefix = azagent ? "Agent" : "Runner";
-            string file = Path.Combine(externalsPath, name, version, "bin", $"{prefix}.Listener{exeExtension}");
+            var azpPackage = DefaultAzpAgentPackage;
+            if(azagent) {
+                azpPackage = NormalizeAzpAgentPackage(parameters?.AzpAgentPackage);
+                ValidateAzpPackagePlatform(azpPackage, platform);
+            }
+            var cacheDirName = azagent && azpPackage != DefaultAzpAgentPackage ? $"{azpPackage}-{version}" : version;
+            string agentDir = Path.Combine(externalsPath, name, cacheDirName);
+            string file = Path.Combine(agentDir, "bin", $"{prefix}.Listener{exeExtension}");
             if(!File.Exists(file)) {
                 Console.WriteLine($"{file} executable not found locally");
-                // Note use the vsts package, because container operations have node6 hardcoded as trampoline
-                Func<string, string, string> AURL = azagent ? (arch, ext) => $"https://download.agent.dev.azure.com/agent/{version}/vsts-agent-{arch}-{version}.{ext}" : (arch, ext) => $"https://github.com/actions/runner/releases/download/v{version}/actions-runner-{arch}-{version}.{ext}";
+                Func<string, string, string> AURL = azagent ? (a, ext) => $"https://download.agent.dev.azure.com/agent/{version}/{azpPackage}-{a}-{version}.{ext}" : (a, ext) => $"https://github.com/actions/runner/releases/download/v{version}/actions-runner-{a}-{version}.{ext}";
                 var _tools = new Dictionary<string, Func<string, Task>> {
                     { "windows/386", dest => DownloadTool(parameters, AURL("win-x86", "zip"), dest, token, unwrap: false)},
                     { "windows/amd64", dest => DownloadTool(parameters, AURL("win-x64", "zip"), dest, token, unwrap: false)},
@@ -195,7 +383,7 @@ namespace Runner.Client
                     { "osx/arm64", dest => DownloadTool(parameters, AURL("osx-arm64", "tar.gz"), dest, token, unwrap: false)},
                 };
                 if(_tools.TryGetValue(platform, out Func<string, Task> download)) {
-                    await download(Path.Combine(externalsPath, name, version));
+                    await download(agentDir);
                     if(!File.Exists(file)) {
                         throw new Exception("runner executable, not found after download");
                     }

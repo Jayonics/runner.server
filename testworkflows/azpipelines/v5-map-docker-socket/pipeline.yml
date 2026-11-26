@@ -1,0 +1,29 @@
+resources:
+  containers:
+  - container: u24_default
+    image: ubuntu:24.04
+  - container: u24_socket
+    image: ubuntu:24.04
+    mapDockerSocket: true
+
+jobs:
+- job: DefaultNoDockerSocket
+  container: u24_default
+  steps:
+  - checkout: none
+  - bash: |
+      if [ -S /var/run/docker.sock ]; then
+        echo "Expected /var/run/docker.sock not to be mounted by default on V5"
+        exit 1
+      fi
+      echo "Confirmed /var/run/docker.sock is not mounted by default"
+- job: ExplicitMapDockerSocket
+  container: u24_socket
+  steps:
+  - checkout: none
+  - bash: |
+      if [ ! -S /var/run/docker.sock ]; then
+        echo "Expected /var/run/docker.sock to be mounted when mapDockerSocket: true"
+        exit 1
+      fi
+      echo "Confirmed /var/run/docker.sock is mounted when mapDockerSocket: true"

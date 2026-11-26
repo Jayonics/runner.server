@@ -47,13 +47,25 @@ where N is the number of runners.
 
 `Runner.Client --event azpipelines -W ./pipeline.yml --parallel 5`
 
-### Using a specfic Azure Pipelines Agent Version
+### Using a specific Azure Pipelines Agent Version and Package Flavor
+
+By default, `Runner.Client --event azpipelines` automatically resolves and downloads the latest stable `5.x` `vsts-agent` release (which includes both Node 20 and Node 24 task runners across all platforms, without auto-upgrading to major `6.x+`).
 
 `--runner-version VERSION`
 
-where VERSION is the tagname of [microsoft/azure-pipelines-agent](https://github.com/microsoft/azure-pipelines-agent/releases) without the `v` prefix.
+where VERSION is the tag name of [microsoft/azure-pipelines-agent](https://github.com/microsoft/azure-pipelines-agent/releases) without the `v` prefix (or `latest` to refresh the latest stable `5.x` version check).
 
-`Runner.Client --event azpipelines -W ./pipeline.yml --runner-version 3.217.1`
+`Runner.Client --event azpipelines -W ./pipeline.yml --runner-version 5.283.1`
+
+`--azp-agent-package vsts-agent|pipelines-agent` (or `RUNNER_CLIENT_AZP_AGENT_PACKAGE`)
+
+Selects the agent package flavor:
+- `vsts-agent` (default): includes Node 20 and Node 24 across all supported platforms.
+- `pipelines-agent`: strict Node 24-only package (not published for `win-x86`, `linux-arm`, or `linux-musl-*`).
+
+V5 agent behavior notes:
+- Pass `--var AGENT_RESTRICT_EOL_NODE_VERSIONS=true` or `--var AGENT_WARN_ON_NODE20_TASK=true` to test strict Node 24 enforcement or Node 20 deprecation warnings.
+- On Linux container jobs in V5 (`v5.279.0+`), `/var/run/docker.sock` is not mounted by default unless `mapDockerSocket: true` is set on the container resource or `AZP_AGENT_DEFAULT_MAP_DOCKER_SOCKET_TO_FALSE=false` is set.
 
 ### Known Issues
 

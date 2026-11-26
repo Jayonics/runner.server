@@ -169,6 +169,7 @@ namespace Runner.Client
             public string GitHubConnectToken { get; set; }
             public string RunnerPath { get; set; }
             public string RunnerVersion { get; set; }
+            public string AzpAgentPackage { get; set; }
             public bool Interactive { get; internal set; }
             public string[] LocalRepositories { get; set; }
             public bool Trace { get; set; }
@@ -1253,6 +1254,9 @@ namespace Runner.Client
             var runnerVersionOpt = new Option<string>(
                 "--runner-version",
                 description: "Use this runner version instead of spinning up the embedded runner");
+            var azpAgentPackageOpt = new Option<string>(
+                "--azp-agent-package",
+                description: "Azure Pipelines agent package flavor: `vsts-agent` (default, Node 20 + Node 24) or `pipelines-agent` (Node 24 only). Overrides RUNNER_CLIENT_AZP_AGENT_PACKAGE");
             var remoteCheckoutOpt = new Option<bool>(
                 "--remote-checkout",
                 description: "Do not inject localcheckout into your workflows, always use the original actions/checkout");
@@ -1335,6 +1339,7 @@ namespace Runner.Client
                 githubConnectTokenOpt,
                 runnerPathOpt,
                 runnerVersionOpt,
+                azpAgentPackageOpt,
                 remoteCheckoutOpt,
                 artifactOutputDirOpt,
                 logOutputDirOpt,
@@ -1364,6 +1369,9 @@ namespace Runner.Client
                 if((Environment.GetEnvironmentVariable("RUNNER_CLIENT_LEGACY_RUNNER") ?? (string.IsNullOrWhiteSpace(Assembly.GetEntryAssembly().Location) ? null : "1")) == "1") {
                     parameters.LegacyRunner = true;
                 }
+                if(string.IsNullOrEmpty(parameters.AzpAgentPackage)) {
+                    parameters.AzpAgentPackage = Environment.GetEnvironmentVariable("RUNNER_CLIENT_AZP_AGENT_PACKAGE");
+                }
 
                 var expandAzurePipeline = string.Equals(parameters.Event, "azexpand", StringComparison.OrdinalIgnoreCase);
                 if(parameters.Parallel == null && !parameters.StartServer && !parameters.List && !expandAzurePipeline) {
@@ -1376,6 +1384,15 @@ namespace Runner.Client
                     parameters.Actor = "runnerclient";
                 }
                 List<string> errors = new List<string>();
+                if(!string.IsNullOrEmpty(parameters.AzpAgentPackage)) {
+                    try {
+                        parameters.AzpAgentPackage = ExternalToolHelper.NormalizeAzpAgentPackage(parameters.AzpAgentPackage);
+                    } catch {
+                        errors.Add($"Invalid Argument for `--azp-agent-package`: `{parameters.AzpAgentPackage}`, expected `{ExternalToolHelper.DefaultAzpAgentPackage}` or `{ExternalToolHelper.PipelinesAzpAgentPackage}`");
+                    }
+                } else {
+                    parameters.AzpAgentPackage = ExternalToolHelper.DefaultAzpAgentPackage;
+                }
                 if(parameters.Matrix?.Length > 0) {
                     if(parameters.Job == null) {
                         errors.Add("--matrix is only supported together with --job");
@@ -1427,11 +1444,20 @@ namespace Runner.Client
                 };
                 if(parameters.Parallel > 0) {
                     var azure = string.Equals(parameters.Event, "azpipelines", StringComparison.OrdinalIgnoreCase);
-                    if(string.IsNullOrEmpty(parameters.RunnerVersion) && string.IsNullOrEmpty(parameters.RunnerPath) && azure) {
-                        parameters.RunnerVersion = "4.266.2";
+                    if(azure && string.IsNullOrEmpty(parameters.RunnerPath)) {
+                        if(string.IsNullOrEmpty(parameters.RunnerVersion)) {
+                            parameters.RunnerVersion = await ExternalToolHelper.ResolveLatestAzureAgentVersionAsync(parameters, forceRefresh: false, source.Token);
+                        } else if(string.Equals(parameters.RunnerVersion, "latest", StringComparison.OrdinalIgnoreCase)) {
+                            parameters.RunnerVersion = await ExternalToolHelper.ResolveLatestAzureAgentVersionAsync(parameters, forceRefresh: true, source.Token);
+                        }
                     }
                     if(!string.IsNullOrEmpty(parameters.RunnerVersion)) {
-                        parameters.RunnerPath = Directory.GetParent(await ExternalToolHelper.GetAgent(parameters, azure ? "azagent" : "runner", parameters.RunnerVersion, source.Token)).Parent.FullName;
+                        try {
+                            parameters.RunnerPath = Directory.GetParent(await ExternalToolHelper.GetAgent(parameters, azure ? "azagent" : "runner", parameters.RunnerVersion, source.Token)).Parent.FullName;
+                        } catch(Exception ex) {
+                            WriteLogMessageException(parameters, ex);
+                            return 1;
+                        }
                     }
                 }
                 List<Task> listener = new List<Task>();
@@ -2796,6 +2822,7 @@ namespace Runner.Client
                 parameters.GitHubConnectToken = bindingContext.ParseResult.GetValueForOption(githubConnectTokenOpt);
                 parameters.RunnerPath = bindingContext.ParseResult.GetValueForOption(runnerPathOpt);
                 parameters.RunnerVersion = bindingContext.ParseResult.GetValueForOption(runnerVersionOpt);
+                parameters.AzpAgentPackage = bindingContext.ParseResult.GetValueForOption(azpAgentPackageOpt);
                 parameters.RemoteCheckout = bindingContext.ParseResult.GetValueForOption(remoteCheckoutOpt);
                 parameters.ArtifactOutputDir = bindingContext.ParseResult.GetValueForOption(artifactOutputDirOpt);
                 parameters.LogOutputDir = bindingContext.ParseResult.GetValueForOption(logOutputDirOpt);
@@ -2840,7 +2867,7 @@ namespace Runner.Client
             startrunner.SetHandler(thandler, binder);
             rootCommand.AddOption(tokenOpt);
             foreach(var opt in rootCommand.Options) {
-                if(opt.Aliases.Contains("--server") || opt.Aliases.Contains("--verbose") || opt.Aliases.Contains("--parallel") || opt.Aliases.Contains("--privileged") || opt.Aliases.Contains("--userns") || opt.Aliases.Contains("--container-architecture") || opt.Aliases.Contains("--runner-version") || opt.Aliases.Contains("--token")) {
+                if(opt.Aliases.Contains("--server") || opt.Aliases.Contains("--verbose") || opt.Aliases.Contains("--parallel") || opt.Aliases.Contains("--privileged") || opt.Aliases.Contains("--userns") || opt.Aliases.Contains("--container-architecture") || opt.Aliases.Contains("--runner-version") || opt.Aliases.Contains("--azp-agent-package") || opt.Aliases.Contains("--token")) {
                     startserver.AddOption(opt);
                     startrunner.AddOption(opt);
                 }

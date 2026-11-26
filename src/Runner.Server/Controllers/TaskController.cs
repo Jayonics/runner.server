@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -45,7 +45,10 @@ namespace Runner.Server.Controllers
 
         [HttpGet("{taskid}")]
         [AllowAnonymous]
-        public IActionResult GetTask(Guid taskid) {
+        public IActionResult GetTask(Guid taskid, [FromQuery] string versionString = null) {
+            if(!string.IsNullOrEmpty(versionString)) {
+                return GetTaskArchive(taskid, versionString);
+            }
             return Ok();
         }
 

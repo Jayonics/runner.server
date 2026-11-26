@@ -2,7 +2,7 @@
 resources:
   containers:
   - container: my_container
-    image: buildpack-deps:focal
+    image: buildpack-deps:noble
   - container: nginx
     image: nginx
 

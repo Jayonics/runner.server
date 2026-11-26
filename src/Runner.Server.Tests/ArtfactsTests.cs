@@ -9,8 +9,8 @@ using Runner.Server.Models;
 
 namespace Runner.Server.Tests;
 
-public class ArtfactsTests 
-    : IClassFixture<WebApplicationFactory<Program>>
+[Collection("RunnerServer")]
+public class ArtfactsTests
 {
     private readonly WebApplicationFactory<Program> _factory;
     private readonly Job job;

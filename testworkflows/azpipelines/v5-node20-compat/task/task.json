@@ -1,0 +1,21 @@
+{
+    "$schema": "https://raw.githubusercontent.com/Microsoft/azure-pipelines-task-lib/master/tasks.schema.json",
+    "id": "e7b49b72-1f0e-4d4a-9c52-8d5c9a42c201",
+    "name": "Node20CompatTest",
+    "friendlyName": "Node 20 Compat Test",
+    "description": "Verifies backwards compatibility with Node20_1 task handlers",
+    "category": "Utility",
+    "author": "Runner.Server",
+    "version": {
+        "Major": 1,
+        "Minor": 0,
+        "Patch": 0
+    },
+    "instanceNameFormat": "Node20CompatTest",
+    "execution": {
+        "Node20_1": {
+            "target": "index.js"
+        }
+    },
+    "inputs": []
+}

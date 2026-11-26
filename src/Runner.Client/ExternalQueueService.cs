@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using GitHub.DistributedTask.WebApi;
 using System.Threading;
 using GitHub.Runner.Common;
 using GitHub.Services.Common;
 using GitHub.DistributedTask.Pipelines;
+using Newtonsoft.Json;
 
 namespace Runner.Client
 {
@@ -113,8 +115,18 @@ namespace Runner.Client
                     CreateExternalRunnerDirectory(parameters, out _, out var prefix, out var suffix, out _, out var tmpdir);
                     this.Prefix = prefix;
                     this.Suffix = suffix;
-                    File.WriteAllText(Path.Join(tmpdir, ".agent"), "{\"isHostedServer\": false, \"agentName\": \"my-runner\", \"workFolder\": \"_work\"}");
-                    File.WriteAllText(Path.Join(tmpdir, ".runner"), "{\"isHostedServer\": false, \"agentName\": \"my-runner\", \"workFolder\": \"_work\"}");
+                    var serverUrl = parameters.Server;
+                    if(string.IsNullOrEmpty(serverUrl)) {
+                        serverUrl = message?.Resources?.Endpoints?.FirstOrDefault(e => string.Equals(e.Name, "SystemVssConnection", StringComparison.OrdinalIgnoreCase))?.Url?.ToString();
+                    }
+                    var agentConfig = JsonConvert.SerializeObject(new {
+                        isHostedServer = false,
+                        agentName = "my-runner",
+                        workFolder = "_work",
+                        serverUrl
+                    });
+                    File.WriteAllText(Path.Join(tmpdir, ".agent"), agentConfig);
+                    File.WriteAllText(Path.Join(tmpdir, ".runner"), agentConfig);
                     var ctx = new HostContext("EXTERNALRUNNERCLIENT", customConfigDir: tmpdir);
                     ctx.PutService<IRunnerServer>(this);
                     ctx.PutService<ITerminal>(new Terminal());
