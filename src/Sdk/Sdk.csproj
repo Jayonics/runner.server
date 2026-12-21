@@ -24,7 +24,7 @@
         <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
         <PackageReference Include="Microsoft.AspNet.WebApi.Client" Version="6.0.0" />
         <PackageReference Include="System.Security.Cryptography.Cng" Version="5.0.0" />
-        <PackageReference Include="System.Security.Cryptography.Pkcs" Version="8.0.0" />
+        <PackageReference Include="System.Security.Cryptography.Pkcs" Version="8.0.2" />
         <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
         <PackageReference Condition="'$(YAML_DOTNET_FORK_PATH)' == ''" Include="YamlDotNet" Version="15.1.1" />
         <ProjectReference Condition="'$(YAML_DOTNET_FORK_PATH)' != ''" Include="$(YAML_DOTNET_FORK_PATH)"/>
@@ -35,12 +35,12 @@
     </ItemGroup>
 
     <ItemGroup Condition="'$(RuntimeFrameworkVersion)' != '6.0.0'">
-        <PackageReference Include="System.Security.Cryptography.Pkcs" Version="8.0.0" />
+        <PackageReference Include="System.Security.Cryptography.Pkcs" Version="8.0.2" />
         <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     </ItemGroup>
 
     <ItemGroup Condition="'$(RuntimeFrameworkVersion)' == '6.0.0'">
-        <PackageReference Include="System.Security.Cryptography.Pkcs" Version="6.0.*" />
+        <PackageReference Include="System.Security.Cryptography.Pkcs" Version="8.0.*" />
         <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="6.0.0" />
     </ItemGroup>
 
